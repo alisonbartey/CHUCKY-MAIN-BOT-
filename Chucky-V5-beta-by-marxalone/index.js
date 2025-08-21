@@ -1,4 +1,105 @@
-// Base By Marx-alone
+// Base By Marx-alone// Base By Marx-alone
+require('dotenv').config()
+require('./settings')
+
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, downloadContentFromMessage, makeInMemoryStore, jidDecode, proto } = global.baileys1
+const pino = require('pino')
+const { Boom } = require('@hapi/boom')
+const fs = require('fs')
+const FileType = require('file-type')
+const PhoneNumber = require('awesome-phonenumber')
+const path = require('path')
+const NodeCache = require("node-cache")
+const { smsg, getBuffer, getSizeMedia } = require('./Chucky/lib/storage')
+const { imageToWebp, videoToWebp, writeExifImg, writeExifVid } = require('./Chucky/lib/exif')
+
+// Store
+const store = makeInMemoryStore({ logger: pino().child({ level: 'silent', stream: 'store' }) })
+
+// ENV configs
+const PREFIX = process.env.PREFIX || "!"
+const SESSION_DATA = process.env.SESSION_DATA || null
+
+// Connect To WhatsApp
+async function connectToWhatsApp() {
+  // Load session creds from ENV
+  const sessionPath = "./session"
+  if (SESSION_DATA) {
+    fs.writeFileSync(sessionPath + "/creds.json", SESSION_DATA, "utf-8")
+    console.log("✅ Session loaded from .env")
+  }
+
+  const { state, saveCreds } = await useMultiFileAuthState(sessionPath)
+  const { version, isLatest } = await fetchLatestBaileysVersion()
+  const resolveMsgBuffer = new NodeCache()
+
+  const rxhl = makeWASocket({
+    isLatest,
+    keepAliveIntervalMs: 50000,
+    printQRInTerminal: false, // we are using external QR server
+    logger: pino({ level: "silent" }),
+    auth: state,
+    browser: ['Mac OS', 'Chrome', '121.0.6167.159'],
+    version,
+    generateHighQualityLinkPreview: true,
+    resolveMsgBuffer,
+  })
+
+  // Bind store
+  store.bind(rxhl.ev)
+
+  // Basic helpers
+  rxhl.decodeJid = (jid) => {
+    if (!jid) return jid
+    if (/:\d+@/gi.test(jid)) {
+      let decode = jidDecode(jid) || {}
+      return decode.user && decode.server && decode.user + '@' + decode.server || jid
+    } else return jid
+  }
+
+  rxhl.sendText = (jid, text, quoted = '', options) =>
+    rxhl.sendMessage(jid, { text: text, ...options }, { quoted })
+
+  // Messages
+  rxhl.ev.on('messages.upsert', async chatUpdate => {
+    try {
+      let mek = chatUpdate.messages[0]
+      if (!mek.message) return
+      mek.message = (Object.keys(mek.message)[0] === 'ephemeralMessage')
+        ? mek.message.ephemeralMessage.message
+        : mek.message
+
+      if (mek.key && mek.key.remoteJid === 'status@broadcast') return
+      if (!rxhl.public && !mek.key.fromMe && chatUpdate.type === 'notify') return
+      if (mek.key.id.startsWith('BAE5') && mek.key.id.length === 16) return
+
+      const m = smsg(rxhl, mek, store)
+
+      // Pass prefix into your killer.js
+      require("./killer")(rxhl, m, chatUpdate, store, PREFIX)
+
+    } catch (err) {
+      console.log(err)
+    }
+  })
+
+  rxhl.public = true
+
+  rxhl.ev.on('connection.update', (update) => {
+    const { connection, lastDisconnect } = update
+    if (connection === 'close') {
+      lastDisconnect.error?.output?.statusCode !== DisconnectReason.loggedOut
+        ? connectToWhatsApp()
+        : console.log("❌ Logged out from WhatsApp.")
+    } else if (connection === 'open') {
+      console.log('✅ Bot connected to WhatsApp!')
+    }
+  })
+
+  rxhl.ev.on('creds.update', saveCreds)
+}
+
+connectToWhatsApp()
 require('./settings')
 const { default: rxhlConnect, makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, generateForwardMessageContent, prepareWAMessageMedia, generateWAMessageFromContent, generateMessageID, downloadContentFromMessage, makeInMemoryStore, jidDecode, proto, getAggregateVotesInPollMessage } = global.baileys1
 const pino = require('pino')
